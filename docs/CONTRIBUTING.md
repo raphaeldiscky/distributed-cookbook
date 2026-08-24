@@ -179,8 +179,23 @@ landed.
 
 ## k6 script
 
-- Read knobs from `__ENV`: `CONCURRENT_USERS`, `DURATION`, `RPS_CAP`,
-  plus any recipe-specific ones.
+- Read knobs from `__ENV`: `CONCURRENT_USERS`, `DURATION`, `ARRIVAL_RATE`,
+  `MAX_VUS`, `REQ_TIMEOUT`, plus any recipe-specific ones.
+- **Offer both load models, and say which one a result came from.** Without
+  `ARRIVAL_RATE` the script is closed-loop: each VU sends its next request only
+  after the previous returns, so a slow server is sent less work and can never be
+  overloaded — and throughput stops being an independent measurement from latency
+  (`rps = vus / mean_latency`). With `ARRIVAL_RATE` set it is open-loop, which is
+  the only model that can show a queue building. `RPS_CAP` is the old name for
+  `ARRIVAL_RATE` and is still read, but "cap" describes a closed-loop ceiling, and
+  that misnomer is why flashsale's open-loop branch went unused for 22 runs.
+- **Report `dropped_iterations` with every open-loop result.** A dropped
+  iteration is k6 failing to OFFER load — the server never saw that request — so
+  it must never be added to server-side rejections, and offered load is
+  `ARRIVAL_RATE x DURATION - dropped`. Once `MAX_VUS` binds, k6 has become the
+  admission controller and the run has quietly re-entered closed-loop. Put a
+  `dropped_iterations: ["count == 0"]` threshold on the open-loop branch only, so
+  that failure is loud rather than a footnote.
 - Provide a `setup()` that prepares the world (`POST /seed` etc).
 - Document the "hero scenario" (the combination of knobs that demonstrates
   the concept most clearly) at the top of `RECIPE.md`.
