@@ -17,9 +17,14 @@ import (
 // Path-routed variants of /checkout and /stock let one running server
 // serve all three adapters; the bare /checkout and /stock/:id aliases
 // fall back to the default adapter (RECIPE_FLASHSALE_ADAPTER).
-func Register(e *echo.Echo, checkout *handler.Checkout) {
-	e.POST("/checkout", checkout.Post)
-	e.POST("/checkout/:adapter", checkout.Post)
+//
+// admission applies to the checkout routes ONLY. /seed provisions the sale and
+// /stock answers questions about it — shedding either would break the load
+// test's own setup rather than protect anything, and neither is what saturates
+// the connection pool.
+func Register(e *echo.Echo, checkout *handler.Checkout, admission ...echo.MiddlewareFunc) {
+	e.POST("/checkout", checkout.Post, admission...)
+	e.POST("/checkout/:adapter", checkout.Post, admission...)
 	e.POST("/seed", checkout.Seed)
 	e.GET("/stock/:id", checkout.Stock)
 	e.GET("/stock/:adapter/:id", checkout.Stock)

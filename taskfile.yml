@@ -157,7 +157,7 @@ tasks:
         fi
 
   load_test:
-    desc: "Run k6 load test for a recipe. Usage: task load_test RECIPE=flashsale CONCURRENT_USERS=5000 ..."
+    desc: "Run k6 load test for a recipe. Usage: task load_test RECIPE=flashsale ARRIVAL_RATE=20000 SUMMARY=tmp/run.json"
     requires:
       vars: [RECIPE]
     env:
@@ -165,4 +165,39 @@ tasks:
       K6_PROMETHEUS_RW_SERVER_URL: '{{default "http://localhost:9090/api/v1/write" .K6_PROMETHEUS_RW_SERVER_URL}}'
       K6_PROMETHEUS_RW_TREND_STATS: "p(50),p(95),p(99),min,max"
     cmds:
-      - k6 run --out experimental-prometheus-rw recipes/{{.RECIPE}}/loadtest/checkout.js
+      # SUMMARY=<path> also writes k6's machine-readable end-of-test summary.
+      # A sweep comparing eleven strategies has to record each run: reading
+      # eleven terminal scrollbacks in a row and typing the numbers into a table
+      # is how the first published set of tables became unreproducible.
+      - k6 run --out experimental-prometheus-rw {{if .SUMMARY}}--summary-export {{.SUMMARY}} {{end}}recipes/{{.RECIPE}}/loadtest/checkout.js
+
+  run_replicas:
+    desc: "Run N replicas of a recipe server on consecutive ports. Usage: task run_replicas RECIPE=flashsale REPLICAS=4"
+    requires:
+      vars: [RECIPE]
+    vars:
+      REPLICAS: '{{default "4" .REPLICAS}}'
+      BASE_PORT: '{{default "8081" .BASE_PORT}}'
+    cmds:
+      # Deliberately NOT air: hot reload assumes one process owning one port, and
+      # N watchers rebuilding the same binary trip over each other. Build once,
+      # run N copies — which is also closer to what a replica set actually is.
+      #
+      # Every replica gets its own pool of POSTGRES_MAX_CONNS connections, so the
+      # deployment-wide budget is REPLICAS x that value and must stay under the
+      # server's max_connections (100 by default). Four replicas at the default 25
+      # sits exactly on that ceiling.
+      - go build -o ./tmp/{{.RECIPE}}-server ./recipes/{{.RECIPE}}/cmd/server
+      - |
+        pids=""
+        trap '/bin/kill $pids 2>/dev/null' INT TERM
+        urls=""
+        for i in $(seq 0 $(({{.REPLICAS}} - 1))); do
+          port=$(({{.BASE_PORT}} + i))
+          RECIPE_FLASHSALE_PORT=$port ./tmp/{{.RECIPE}}-server &
+          pids="$pids $!"
+          urls="${urls}http://localhost:${port},"
+          echo "replica $i on :$port (pid $!)"
+        done
+        echo "BASE_URLS=$(echo "$urls" | sed 's/,$//')"
+        wait

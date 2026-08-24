@@ -25,6 +25,7 @@ import (
 	"github.com/raphaeldiscky/distributed-cookbook/recipes/flashsale/internal/config"
 	"github.com/raphaeldiscky/distributed-cookbook/recipes/flashsale/internal/handler"
 	"github.com/raphaeldiscky/distributed-cookbook/recipes/flashsale/internal/metrics"
+	"github.com/raphaeldiscky/distributed-cookbook/recipes/flashsale/internal/middleware"
 	"github.com/raphaeldiscky/distributed-cookbook/recipes/flashsale/internal/repository"
 	"github.com/raphaeldiscky/distributed-cookbook/recipes/flashsale/internal/routes"
 	"github.com/raphaeldiscky/distributed-cookbook/recipes/flashsale/internal/service"
@@ -42,9 +43,16 @@ func main() {
 func run() error {
 	cfg := config.Load()
 	log := logger.New(cfg.Shared.LogLevel)
+	// The envelope goes in the startup line on purpose: a strategy comparison is
+	// only a comparison if every run had the same external constraints, and the
+	// cheapest way to prove that after the fact is to have each server say what
+	// its constraints were.
 	log.Info("starting flashsale",
 		slog.String("default_kind", string(cfg.DefaultKind)),
 		slog.Int("port", cfg.Port),
+		slog.Int("max_inflight", cfg.MaxInFlight),
+		slog.Int("postgres_max_conns", int(cfg.Shared.PostgresMaxConns)),
+		slog.Bool("tracing_enabled", cfg.Shared.TracingEnabled),
 	)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -64,7 +72,7 @@ func run() error {
 		}
 	}()
 
-	pool, err := pgconn.New(ctx, cfg.Shared.PostgresDSN)
+	pool, err := pgconn.New(ctx, cfg.Shared.PostgresDSN, cfg.Shared.PostgresMaxConns)
 	if err != nil {
 		return fmt.Errorf("postgres: %w", err)
 	}
@@ -127,7 +135,11 @@ func run() error {
 	checkoutHandler := handler.NewCheckout(svc, log)
 
 	e := httpserver.New(serviceName, reg, log)
-	routes.Register(e, checkoutHandler)
+	routes.Register(
+		e,
+		checkoutHandler,
+		middleware.InFlight(cfg.MaxInFlight, m, string(cfg.DefaultKind)),
+	)
 
 	return httpserver.Run(ctx, e, fmt.Sprintf(":%d", cfg.Port), log)
 }

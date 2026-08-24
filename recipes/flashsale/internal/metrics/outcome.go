@@ -13,12 +13,18 @@ type Outcome string
 // optimistic-locking adapter that runs out of retries has not hit a fault, it
 // has lost a race too many times. Folding that into `error` would hide a
 // contention signal inside a fault count.
+//
+// OutcomeShed is distinct from all of them for the same reason, one layer out:
+// a shed request never reached an adapter at all. It is the load shedder
+// working as designed, and counting it as an error would make the healthy
+// configuration look like the broken one.
 const (
 	OutcomeOK             Outcome = "ok"
 	OutcomeOutOfStock     Outcome = "out_of_stock"
 	OutcomeNotFound       Outcome = "not_found"
 	OutcomeError          Outcome = "error"
 	OutcomeRetryExhausted Outcome = "retry_exhausted"
+	OutcomeShed           Outcome = "shed"
 )
 
 // AllOutcomes is the canonical list — used by startup code to pre-touch
@@ -31,4 +37,5 @@ var AllOutcomes = []Outcome{
 	OutcomeNotFound,
 	OutcomeError,
 	OutcomeRetryExhausted,
+	OutcomeShed,
 }

@@ -80,6 +80,55 @@ curl -X POST localhost:8081/checkout/go_chan       -d '{"product_id":1,"qty":1}'
    gives each adapter its own clean Postgres/Redis pool bandwidth for
    an honest p99 comparison.
 
+   Those runs are **closed-loop**: each VU waits for its response before
+   sending again, so a slow adapter is handed less work and can never be
+   asked to be overloaded. That is fine for showing the oversell race, and
+   wrong for anything about capacity. For the flash-sale shape, set an
+   arrival rate — buyers who keep coming whether the server copes or not:
+
+   ```bash
+   # Hero scenario: fixed arrival rate, one hot product, bounded concurrency.
+   RECIPE_FLASHSALE_MAX_INFLIGHT=25 task run RECIPE=flashsale
+   ADAPTER=pg_cond PRODUCT_COUNT=1 INITIAL_STOCK=50000 \
+     ARRIVAL_RATE=20000 DURATION=30s CONCURRENT_USERS=2000 MAX_VUS=20000 \
+     SUMMARY=tmp/pg_cond.json task load_test RECIPE=flashsale
+   ```
+
+   Three things to read off an open-loop run, in this order:
+
+   - **`dropped_iterations` must be ~0.** It counts arrivals k6 never sent,
+     so the server never saw them. It is not a rejection, must never be added
+     to one, and if it is large then k6 ran out of VUs and became the
+     admission controller — the run is closed-loop again and the numbers are
+     void. Prove the rate is offerable first with a control run that only ever
+     rejects: `ADAPTER=go_chan INITIAL_STOCK=0 ARRIVAL_RATE=<rate>`.
+   - **Whether the sale finished**, not just the request rate. Compare
+     `SELECT count(*) FROM flashsale.orders` against the seeded stock;
+     `max(created_at) - min(created_at)` is the sale duration.
+   - **Where the refusals came from.** 409 is sold out, 429 is
+     `RECIPE_FLASHSALE_MAX_INFLIGHT` shedding on purpose, and a timeout is the
+     server failing to answer at all. Only the last one is a problem.
+
+   Two knobs dominate every result and both default to the historical values:
+   `POSTGRES_MAX_CONNS` (25 per process — every adapter records a sale with one
+   INSERT through this pool, so on a hot row it, not the locking strategy, is
+   usually the ceiling) and `RECIPE_FLASHSALE_MAX_INFLIGHT` (0 = off). With
+   several replicas the deployment-wide budget is `replicas x POSTGRES_MAX_CONNS`
+   and must stay under the server's `max_connections`.
+
+   For several replicas, give each one a port and list them all — and note
+   `SPLIT_STOCK`, which divides the seeded stock across replicas. It is correct
+   **only** for `go_chan` and `token_queue`, which hold stock in process memory;
+   without it each replica sells the whole sale (four replicas, 400% of
+   inventory, no error). For the other nine, splitting understates total stock by
+   the replica count, since they all share one row or key.
+
+   ```bash
+   task run_replicas RECIPE=flashsale REPLICAS=4     # prints BASE_URLS
+   BASE_URLS=<paste> ADAPTER=go_chan SPLIT_STOCK=true ARRIVAL_RATE=20000 \
+     INITIAL_STOCK=50000 task load_test RECIPE=flashsale
+   ```
+
 5. Open <http://localhost:3000> → Recipes → "Flashsale — Oversell Demo".
    - **Three hero tiles** (Oversells · naive / pg_cond / redis_lua) are
      visible from the moment the server starts — all green at 0 —

@@ -4,6 +4,7 @@ package config
 
 import (
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -18,6 +19,13 @@ type Shared struct {
 	// without the collector running: the OTLP exporter retries every failed batch,
 	// and at load-test rates those retries become the thing you are measuring.
 	TracingEnabled bool
+	// PostgresMaxConns, POSTGRES_MAX_CONNS, default 25. The pool ceiling, and in
+	// a load test the most load-bearing number in the process: every adapter that
+	// records a sale does one INSERT through this pool, so it — not the locking
+	// strategy — sets the sale-rate ceiling. Sizing it is a whole-deployment
+	// decision, since N replicas x this value must stay under the server's
+	// max_connections (100 by default in deployments/docker-compose/postgres.yaml).
+	PostgresMaxConns int32
 }
 
 // LoadShared reads env vars with sensible local-dev defaults.
@@ -31,11 +39,33 @@ func LoadShared() Shared {
 		// 9094 is the broker's PLAINTEXT_HOST listener. Containers on the shared
 		// bridge use kafka:9092 instead; recipes run as host binaries, so the
 		// host listener is the right default.
-		KafkaBrokers:   splitList(getenv("KAFKA_BROKERS", "localhost:9094")),
-		OTLPEndpoint:   getenv("OTLP_ENDPOINT", "localhost:4318"),
-		LogLevel:       getenv("LOG_LEVEL", "info"),
-		TracingEnabled: getenv("TRACING_ENABLED", "true") != "false",
+		KafkaBrokers:     splitList(getenv("KAFKA_BROKERS", "localhost:9094")),
+		OTLPEndpoint:     getenv("OTLP_ENDPOINT", "localhost:4318"),
+		LogLevel:         getenv("LOG_LEVEL", "info"),
+		TracingEnabled:   getenv("TRACING_ENABLED", "true") != "false",
+		PostgresMaxConns: getint32("POSTGRES_MAX_CONNS", defaultPostgresMaxConns),
 	}
+}
+
+// defaultPostgresMaxConns keeps the historical hardcoded value, so every number
+// published before POSTGRES_MAX_CONNS existed stays reproducible by default.
+const defaultPostgresMaxConns = 25
+
+// getint32 parses an env var as an int32, falling back to def on absence or a
+// value that does not fit. ParseInt with bitSize 32 is what makes the narrowing
+// safe rather than a silent wrap.
+func getint32(key string, def int32) int32 {
+	v, ok := os.LookupEnv(key)
+	if !ok || v == "" {
+		return def
+	}
+
+	n, err := strconv.ParseInt(v, 10, 32)
+	if err != nil || n <= 0 {
+		return def
+	}
+
+	return int32(n)
 }
 
 // splitList turns a comma-separated env value into a trimmed, non-empty slice.
